@@ -1,0 +1,16 @@
+node_modules
+dist
+coverage
+.env
+
+# Local data and generated output (recreate with `npm run seed` / `npm run bench`)
+/library/
+bench-results
+.playwright-mcp
+
+# Agent tool folders
+.agents
+.codex
+
+# Source documents with personal metadata (author name and student ID); content is in README.md
+docs/*.pdf

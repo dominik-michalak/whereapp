@@ -1,0 +1,22 @@
+{
+  "name": "@where/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "where": "./src/main.ts"
+  },
+  "scripts": {
+    "where": "tsx src/main.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@where/cv-core": "*",
+    "@where/library": "*",
+    "jpeg-js": "^0.4.4",
+    "pngjs": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/pngjs": "^6.0.5"
+  }
+}
