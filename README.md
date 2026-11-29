@@ -411,3 +411,64 @@ hash. The library folder (`library.db` + images) is portable: copy it to move it
 Errors are returned as `{ error, message, statusCode }`. Configuration lives in `.env` (see `.env.example`).
 
 </details>
+
+### Step by step: from `git clone` to a running app
+
+**Prerequisites:** [Git](https://git-scm.com/) and [Node.js](https://nodejs.org/) **22 or newer**
+(npm comes with Node). Check them with:
+
+```bash
+git --version
+node --version   # must print v22 or higher
+npm --version
+```
+
+**1. Clone the repository and enter it**
+
+```bash
+git clone https://github.com/dominik-michalak/whereapp.git
+cd whereapp
+```
+
+**2. Install all packages.** One command installs every workspace (`cv-core`, `library`, `api`,
+`web`, `cli`), including OpenCV.js:
+
+```bash
+npm install
+```
+
+**3. (Optional) Create the configuration file.** The defaults already work; copy the file only if
+you want to change ports or the library folder:
+
+```bash
+cp .env.example .env
+```
+
+**4. (Optional) Create the demo library**: 3 synthetic characters and 4 scenes, to pick from in the app:
+
+```bash
+npm run seed
+```
+
+**5. Start the program**: the API and the web app together:
+
+```bash
+npm run dev
+```
+
+Open **http://localhost:5173** in your browser. Stop both servers with `Ctrl+C`.
+
+**6. (Optional) Run the production build instead of the dev servers**, in two terminals:
+
+```bash
+npm run build
+npm run start -w @where/api       # terminal 1: API on 127.0.0.1:3001
+npm run preview -w @where/web     # terminal 2: app on http://localhost:4173
+```
+
+**7. (Optional) Verify the project**: formatting, lint, type checks and all tests, then the benchmark:
+
+```bash
+npm run check
+npm run bench
+```
