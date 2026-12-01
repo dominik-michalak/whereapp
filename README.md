@@ -4,9 +4,9 @@
 
 ![The alien found in the space scene: dashed suspect frame, 70 % confidence, scale, rotation and mirroring reported](docs/screenshots/03-verdict.png)
 
-| Golden test (spec: IoU ≥ 0.7) | Unseen synthetic benchmark | False alarms                     | Search time (1280×720)    | Memory leaks             |
-| ----------------------------- | -------------------------- | -------------------------------- | ------------------------- | ------------------------ |
-| **IoU 0.88**                  | **60 % top-1**, IoU 0.50   | **8 %** (was 58 % before tuning) | **~0.6 s** in the browser | **0** after 100 searches |
+| Golden test (spec: IoU ≥ 0.7) | Unseen synthetic benchmark | False alarms                     | Search time                                       | Memory leaks             |
+| ----------------------------- | -------------------------- | -------------------------------- | ------------------------------------------------- | ------------------------ |
+| **IoU 0.88**                  | **67 % top-1**, IoU 0.53   | **8 %** (was 58 % before tuning) | **1–3 s** typical, exceptions 4–6 s and more (§9) | **0** after 100 searches |
 
 ---
 
@@ -107,6 +107,7 @@ flowchart LR
     T --> C[Top 30 blobs<br/>= candidates]
     C --> V[Verification on full resolution<br/>S_color · S_proportion · S_shape]
     V --> O[Best match + others<br/>or best rejected]
+    V -. "weak signal, nothing accepted:<br/>second look, size-independent score" .-> B
 ```
 
 ### Step 0 — Character model
@@ -127,6 +128,12 @@ References without transparency go through **GrabCut** (5 iterations) on a recta
 2. Gaussian blur, then an **Otsu threshold** with a floor, then **morphological closing** at two
    kernel sizes, so a character split by its outlines still forms one blob.
 3. The **30 best blobs** by colour score become candidates.
+4. **Second look for weak signals.** The ratio score above is scaled by a fixed constant, so a
+   character that covers a large part of the scene gets a weak heatmap. When the signal was weak
+   (the Otsu threshold hit its floor) and nothing was accepted, steps 1–3 run once more with a
+   **size-independent** score: each colour is compared with the most distinctive colours of the
+   character in _this_ scene. A match from this second look must clear a stricter **70 %** bar,
+   and the verdict says that it needed a second look.
 
 ### Step 2 — Verification (detailed, on full-resolution crops)
 
@@ -138,9 +145,16 @@ References without transparency go through **GrabCut** (5 iterations) on a recta
 
 **Shape.** Masked `TM_CCOEFF_NORMED` template matching on dilated Canny edges of the rigid part,
 over 12 rotations × mirroring, then a sweep over scales. Edge correlation alone prefers templates
-that are _too small_: a shrunken torso fits a head nicely. Each scale is therefore also scored by
-the **silhouette fit**, the F1 between the transformed full silhouette and the character-coloured
-pixels around the hit. Too small leaves colour uncovered; too large covers background.
+that are _too small_: a shrunken torso fits a head nicely. Every hypothesis is therefore also
+scored by the **silhouette fit**, the F1 between the transformed full silhouette and the
+character-coloured pixels around the hit. Too small leaves colour uncovered; too large covers
+background.
+
+The search starts from up to **two scale guesses**: one from the amount of character colour in
+the blob, one from the blob's bounding box (used only when its proportions could belong to the
+character). All 24 orientations are ranked by the combined edge × silhouette score at those
+guesses, and the best three are refined over scales. Ranking by edges alone used to let small or
+upside-down templates crowd out the right orientation before the silhouette was ever checked.
 
 **Final score:**
 
@@ -210,6 +224,7 @@ The monorepo uses npm workspaces:
 | **Seeded K-means**                                    | Identical palettes on every run and platform, so tests are reproducible                                 |
 | **Rigid-part template matching**                      | Verifies the candidate is the character, not just "a bluish blob"; the rigid part survives pose changes |
 | **Silhouette fit** in the shape score                 | Stops the shape check from choosing a scale that fits only part of the character                        |
+| **Second look only when needed**                      | Keeps every earlier result unchanged and spends the extra time only on scenes where nothing was found   |
 | **No server uploads**                                 | Privacy: the search runs entirely in the browser                                                        |
 | **`withMats()` scoped memory**                        | WebAssembly memory is not garbage-collected; every `cv.Mat` is freed when its scope ends                |
 | **SQLite + local files**                              | No infrastructure; the library is `library.db` plus a folder of images                                  |
@@ -238,62 +253,88 @@ characters of the same body plan**. Each case applies a random scale (0.2–3×,
 (0–360°), mirroring, brightness change (±15 %), occlusion (up to 30 %) and JPEG compression
 (quality 60–95). 15 % of cases are negatives (character absent). A hit means IoU ≥ 0.5.
 
-**On an unseen set (seed 2, not used for calibration)**, before and after the final tuning:
+**On an unseen set (seed 2, not used for calibration or tuning)**:
 
-| Configuration      | Top-1 accuracy | Mean IoU |   False alarms | Time mean / p95   |
-| ------------------ | -------------: | -------: | -------------: | ----------------- |
-| Before calibration |         58.0 % |     0.49 |    58 % (7/12) | 1.61 / 3.33 s     |
-| **Final**          |     **60.2 %** | **0.50** | **8 % (1/12)** | **1.23 / 2.85 s** |
+| Configuration                                                     | Top-1 accuracy | Mean IoU |   False alarms | Time mean / p95 |
+| ----------------------------------------------------------------- | -------------: | -------: | -------------: | --------------- |
+| Before calibration                                                |         58.0 % |     0.49 |    58 % (7/12) | 1.61 / 3.33 s   |
+| Calibrated                                                        |         60.2 % |     0.50 |     8 % (1/12) | 1.23 / 2.85 s   |
+| **Final** (+ second look, scale guesses, silhouette-ranked shape) |     **67.0 %** | **0.53** | **8 % (1/12)** | 2.99 / 7.42 s   |
 
 **Progress on the main set (seed 1), from the first measurement to the final version:**
 
-| Version                                               |  Top-1 | Mean IoU | False alarms | Time mean / p95   |  Golden IoU |
-| ----------------------------------------------------- | -----: | -------: | -----------: | ----------------- | ----------: |
-| First complete pipeline                               | 48.1 % |     0.39 |         89 % | 1.57 / 2.99 s     |           — |
-| + silhouette fit (scale fix)                          | 60.5 % |     0.47 |         68 % | 1.61 / 3.06 s     |     0.19 ❌ |
-| + pose-robust rigid part, box tightening, calibration | 56.8 % |     0.48 |   **10.5 %** | **1.23 / 2.59 s** | **0.88 ✅** |
+| Version                                               |      Top-1 | Mean IoU | False alarms | Time mean / p95   |  Golden IoU |
+| ----------------------------------------------------- | ---------: | -------: | -----------: | ----------------- | ----------: |
+| First complete pipeline                               |     48.1 % |     0.39 |         89 % | 1.57 / 2.99 s     |           — |
+| + silhouette fit (scale fix)                          |     60.5 % |     0.47 |         68 % | 1.61 / 3.06 s     |     0.19 ❌ |
+| + pose-robust rigid part, box tightening, calibration |     56.8 % |     0.48 |   **10.5 %** | **1.23 / 2.59 s** | **0.88 ✅** |
+| + second look, scale guesses, silhouette-ranked shape | **66.7 %** | **0.55** |       15.8 % | 3.31 / 8.71 s     | **0.88 ✅** |
 
 <details>
-<summary>Accuracy by condition (final version, seed 1)</summary>
+<summary>Accuracy by condition (seed 1, before → after the second look and shape changes)</summary>
 
-| Condition         | Cases | Top-1 | Mean IoU |
-| ----------------- | ----: | ----: | -------: |
-| scale < 0.5       |    26 |  62 % |     0.53 |
-| scale 0.5–1.5     |    35 |  71 % |     0.57 |
-| scale > 1.5       |    20 |  25 % |     0.24 |
-| upright (±15°)    |    10 |  50 % |     0.41 |
-| rotated           |    71 |  58 % |     0.48 |
-| mirrored          |    33 |  55 % |     0.44 |
-| occluded          |    31 |  52 % |     0.40 |
-| JPEG              |    57 |  63 % |     0.52 |
-| brightness ±10 %+ |    31 |  58 % |     0.48 |
+| Condition         | Cases |     Top-1 |    Mean IoU |
+| ----------------- | ----: | --------: | ----------: |
+| scale < 0.5       |    26 | 62 → 77 % | 0.53 → 0.64 |
+| scale 0.5–1.5     |    35 | 71 → 71 % | 0.57 → 0.59 |
+| scale > 1.5       |    20 | 25 → 45 % | 0.24 → 0.36 |
+| upright (±15°)    |    10 | 50 → 50 % | 0.41 → 0.48 |
+| rotated           |    71 | 58 → 69 % | 0.48 → 0.56 |
+| mirrored          |    33 | 55 → 64 % | 0.44 → 0.55 |
+| occluded          |    31 | 52 → 61 % | 0.40 → 0.47 |
+| JPEG              |    57 | 63 → 70 % | 0.52 → 0.57 |
+| brightness ±10 %+ |    31 | 58 → 68 % | 0.48 → 0.55 |
 
 </details>
 
+### Hand-drawn scenes
+
+Synthetic sprites are rigid and simple, so the search was also measured on drawings:
+
+- **The QA scenes** in [`images/`](images/): the same alien in three drawn scenes
+  (`pictureA01–A03`) and the same scenes without it (`pictureB01–B03`). The alien in `pictureA01`
+  covers 2 % of the picture and used to be missed (_"Nobody here"_, 38 %). It is now found with
+  IoU 0.99 and 96 % confidence, and the three empty scenes stay empty. These six scenes are a
+  regression test.
+- **A procedurally drawn set** of 160 scenes, generated locally and not part of the repository:
+  16 characters with different body shapes, head shapes, hats, limbs and palettes (saturated,
+  muted, pastel, near-grey), placed at 0.1–4.5× on hills, rooms, forests, space and clutter
+  backgrounds, rotated, mirrored, re-posed, partly covered, in camouflage colours, next to
+  recoloured copies of themselves, in six resolutions.
+
+| Drawn set (128 with the character, 32 without) | Found    | False alarms |
+| ---------------------------------------------- | -------- | ------------ |
+| Before                                         | 38 %     | 5 / 32       |
+| **Now**                                        | **50 %** | 6 / 32       |
+
 ### Performance and memory
 
-| Measurement                                 | Result                      |
-| ------------------------------------------- | --------------------------- |
-| Golden scene (1280×720), in the browser     | ~0.6 s                      |
-| 1600×1000 scenes                            | 1.23 s mean, 2.59 s p95     |
-| **24 MP scenes** (6000×4000)                | **2.48 s mean**, 3.88 s p95 |
-| Live `cv.Mat` objects after 100 searches    | **0**                       |
-| WebAssembly heap growth across 100 searches | **0 bytes**                 |
+| Measurement                                 | Result                                                                   |
+| ------------------------------------------- | ------------------------------------------------------------------------ |
+| Golden scene (1280×720)                     | ~0.6 s                                                                   |
+| Hand-drawn scenes (800×600 to 2400×1600)    | 1.3 s median, 3.0 s mean, 66 % under 3 s                                 |
+| 1600×1000 synthetic scenes                  | 2.75 s median, 3.31 s mean, 8.71 s p95 (before: 1.23 s mean, 2.59 s p95) |
+| **24 MP scenes** (6000×4000)                | **5.34 s mean**, 9.36 s p95 (before: 2.48 s mean, 3.88 s p95)            |
+| Live `cv.Mat` objects after 100 searches    | **0**                                                                    |
+| WebAssembly heap growth across 100 searches | **0 bytes**                                                              |
 
-The specification's target of 1–3 s for 24 MP is met on average; the slowest 5 % take up to 3.9 s.
+Searches are expected to take 1–3 s, but there are exceptions of 4–6 s and more, almost all of
+them searches where the first pass found nothing and the second look runs (§9). The second look
+and the wider shape search made the 24 MP scenes about twice as slow, so the specification's
+target of 1–3 s for 24 MP is currently **not met** (it was met on average before these changes).
 
 ---
 
 ## 7. Quality and security
 
-**90 automated tests**, run with a single command:
+**101 automated tests**, run with a single command:
 
-| Area                  | Tests | What they cover                                                                                                                                                                                      |
-| --------------------- | ----: | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Algorithm (`cv-core`) |    45 | RGB→Lab against reference values, deterministic K-means, colour-word parser, reference model, silhouette fit, `withMats()` freeing memory on success and on error, no heap growth over 50 iterations |
-| Library (`library`)   |    17 | Image type detected by content (not file name), size limits, path traversal refused, migrations, deduplication, SQL-looking names stored as data                                                     |
-| API (`api`)           |    19 | Pagination, validation (400), 404s, no internal paths in responses, image streaming with ETag/304, CORS, read-only                                                                                   |
-| End-to-end (`cli`)    |     9 | Full search on synthetic scenes (IoU ≥ 0.7), "not found", colour mode, debug stages, **golden test**                                                                                                 |
+| Area                  | Tests | What they cover                                                                                                                                                                                                                                                             |
+| --------------------- | ----: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Algorithm (`cv-core`) |    50 | RGB→Lab against reference values, deterministic K-means, colour-word parser, reference model, silhouette fit, size-independent heat (full heat at 0.2 %, 2 % and 20 % of the scene), `withMats()` freeing memory on success and on error, no heap growth over 50 iterations |
+| Library (`library`)   |    17 | Image type detected by content (not file name), size limits, path traversal refused, migrations, deduplication, SQL-looking names stored as data                                                                                                                            |
+| API (`api`)           |    19 | Pagination, validation (400), 404s, no internal paths in responses, image streaming with ETag/304, CORS, read-only                                                                                                                                                          |
+| End-to-end (`cli`)    |    15 | Full search on synthetic scenes (IoU ≥ 0.7), "not found", colour mode, debug stages, **golden test**, the six hand-drawn QA scenes (found with IoU ≥ 0.7 or correctly empty)                                                                                                |
 
 ```bash
 npm run check   # Prettier + ESLint + TypeScript in every workspace + all tests
@@ -313,7 +354,7 @@ npm run check   # Prettier + ESLint + TypeScript in every workspace + all tests
 ## 8. What the evaluation taught us
 
 The project was developed **measurement-first**: every change was judged by the benchmark and the
-golden scene, and changes that did not pay off were reverted. Three findings stand out.
+golden scene, and changes that did not pay off were reverted. Five findings stand out.
 
 **1 · Outline matching alone picks the wrong size.** A character was found in the right place but
 boxed at a third of its size (IoU 0.11, yet _"75 % sure"_). The cause: normalised correlation does
@@ -324,19 +365,33 @@ fixed it (IoU 0.64) and raised accuracy from 48 % to 60 %.
 even though the colour stage had found the alien perfectly. The synthetic characters are rigid,
 while the real alien sits instead of walking, and the "rigid" template included its arms. Shrinking
 the rigid part to the head and torso and **tightening the box to the character's colours** brought
-the golden IoU to **0.91**.
+the golden IoU to **0.88**.
 
 **3 · Validate calibration on data it has not seen.** The calibration set is a subset of the main
 benchmark, so all configurations were compared on a **separate seed**. Calibration also proposed a
 change that made 24 MP searches ~60 % slower for no accuracy gain, and it was rejected.
 
+**4 · A fixed constant hides big characters.** A tester's drawing of the alien, covering 2 % of
+the picture, was reported as _"Nobody here"_. The colours matched perfectly, but the colour score
+was scaled for characters covering well under 1 % of a scene, so only the eye whites passed the
+threshold. Making the score size-independent everywhere found more characters but quadrupled
+false alarms; running it only as a **second look** when nothing was found kept the gain without
+changing any earlier result.
+
+**5 · The right answer was there but never checked.** On drawn scenes the candidate box was often
+already correct (IoU 0.93–1.00) and the shape check still failed. It shortlisted orientations by
+edge correlation alone, at a single scale guess, and the right orientation was dropped before the
+silhouette was checked. With the true scale forced, four such scenes were boxed with IoU 0.95–0.99.
+Ranking orientations by the combined score from two scale guesses fixes such cases. On the drawn
+set the second look raised accuracy from 38 % to 48 % and the shape change to 50 %.
+
 Ideas that were measured and **rejected**:
 
-| Idea                                           | Outcome                                     |
-| ---------------------------------------------- | ------------------------------------------- |
-| Scale range from the blob's bounding box       | Within noise, slower                        |
-| Canny thresholds scaled for enlarged templates | No effect: the hypothesis was not confirmed |
-| Finer scale refinement (½ and ¼ steps)         | No gain, p95 above 4 s                      |
+| Idea                                           | Outcome                                                                                             |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Scale range from the blob's bounding box       | Within noise and slower on its own; later used as a second scale guess with silhouette ranking (§3) |
+| Canny thresholds scaled for enlarged templates | No effect: the hypothesis was not confirmed                                                         |
+| Finer scale refinement (½ and ¼ steps)         | No gain, p95 above 4 s                                                                              |
 
 The full engineering log, with every measurement, is in [`docs/PROCESS.md`](docs/PROCESS.md) (in Polish).
 
@@ -344,14 +399,27 @@ The full engineering log, with every measurement, is in [`docs/PROCESS.md`](docs
 
 ## 9. Limitations and future work
 
-- **Large scales and rotations** remain the main source of errors on synthetic data. The
-  correlation peak is only a few degrees wide while rotations are tried every 30°. Refining the
-  rotation around the best candidate is the most promising next step, within the time budget.
+- **Search time: expect 1–3 s, with slow exceptions.** Most searches take about 1–3 seconds:
+  the median is 1.3 s on the drawn set and 2.8 s on 1600×1000 synthetic scenes, and the golden
+  scene takes about 0.6 s. Exceptions take **4–6 s, and a few much longer**: on the drawn set
+  48 of 160 searches took over 4 s (24 of them 4–6 s, 24 over 6 s, at most 18 s); on the
+  synthetic benchmark 32 of 100 took over 4 s (15 over 6 s, at most 13.7 s). Almost all slow
+  cases are searches where the first pass found nothing, so the second look runs too (42 of the
+  48 slow drawn scenes), often with a candidate near the image border. There the verification
+  region is padded, every edge match costs about 50 ms instead of a few, and two scale guesses
+  double the number of matches. Before these changes no search took longer than 3.5 s. Bounding
+  the work per candidate is the next step.
+- **Half of the drawn characters are still missed.** The most common causes on the drawn set are
+  partial cover (36 % found), near-grey palettes (46 %) and characters larger than the reference
+  (1–2×: 34 %). False alarms are rare: 6 of 32 empty scenes, all of them scenes that contain a
+  recoloured copy of the character.
+- **Large scales** remain the weakest area on synthetic data (scale > 1.5: 45 % top-1).
 - **The rigid-part margin is narrow** for the golden scene: 55 % of the height works, 60 % does not.
 - **Colour-only modes box the coloured part**, not necessarily the whole figure, because they have
   no shape to join the parts. The colour dictionary maps _"green"_ to a saturated green, so muted
   colours need a modifier (_"muted green"_).
-- **p95 on 24 MP scenes** (3.9 s) is above the 3 s target; the mean (2.5 s) is within it.
+- **24 MP scenes** take 5.3 s on average (9.4 s p95), above the 1–3 s target; before the second
+  look and the wider shape search they took 2.5 s (3.9 s p95).
 - **Characters below 12 px** are out of scope by design.
 - The frontend is verified visually; it has no automated UI tests yet.
 
@@ -371,48 +439,7 @@ Open the app, upload a scene (or pick one from the library), describe the suspec
 To reproduce the golden test in the UI, use `tools/cli/test/fixtures/space-scene.png` as the scene
 and `tools/cli/test/fixtures/alien.png` as the reference.
 
-| Command             | What it does                                                   |
-| ------------------- | -------------------------------------------------------------- |
-| `npm run check`     | Formatting, lint, type check and all tests                     |
-| `npm run build`     | Production build of the web app                                |
-| `npm run bench`     | Synthetic benchmark, writes `bench-results/bench-*.{json,csv}` |
-| `npm run calibrate` | Parameter grid search, writes `bench-results/calibration.json` |
-
-<details>
-<summary>CLI: managing the local library</summary>
-
-```bash
-npm run where -- add-scene path/to/scene.jpg --name "Space"
-npm run where -- add-character alien.png --scene 1 --bbox 781,206,94,150
-npm run where -- add-appearance --scene 1 --character 2 --bbox x,y,w,h
-npm run where -- list
-npm run where -- migrate
-npm run bench -- --sprites 20 --scenes 20 --seed 2 --params bench-results/calibration.json
-```
-
-Images are validated by content, stored as `library/<kind>/<sha256>.<ext>` and deduplicated by
-hash. The library folder (`library.db` + images) is portable: copy it to move it.
-
-</details>
-
-<details>
-<summary>REST API (read-only)</summary>
-
-| Method | Path                           | Notes                                  |
-| ------ | ------------------------------ | -------------------------------------- |
-| GET    | `/api/health`                  |                                        |
-| GET    | `/api/scenes?limit&offset`     | `limit` 1–200 (default 50)             |
-| GET    | `/api/scenes/:id`              | includes known character `appearances` |
-| GET    | `/api/scenes/:id/image`        | PNG/JPEG stream, `ETag` = SHA-256      |
-| GET    | `/api/characters?limit&offset` |                                        |
-| GET    | `/api/characters/:id`          | includes `appearances`                 |
-| GET    | `/api/characters/:id/image`    |                                        |
-
-Errors are returned as `{ error, message, statusCode }`. Configuration lives in `.env` (see `.env.example`).
-
-</details>
-
-### Step by step: from `git clone` to a running app
+### Step by step
 
 **Prerequisites:** [Git](https://git-scm.com/) and [Node.js](https://nodejs.org/) **22 or newer**
 (npm comes with Node). Check them with:
@@ -472,3 +499,46 @@ npm run preview -w @where/web     # terminal 2: app on http://localhost:4173
 npm run check
 npm run bench
 ```
+
+### Commands
+
+| Command             | What it does                                                   |
+| ------------------- | -------------------------------------------------------------- |
+| `npm run check`     | Formatting, lint, type check and all tests                     |
+| `npm run build`     | Production build of the web app                                |
+| `npm run bench`     | Synthetic benchmark, writes `bench-results/bench-*.{json,csv}` |
+| `npm run calibrate` | Parameter grid search, writes `bench-results/calibration.json` |
+
+<details>
+<summary>CLI: managing the local library</summary>
+
+```bash
+npm run where -- add-scene path/to/scene.jpg --name "Space"
+npm run where -- add-character alien.png --scene 1 --bbox 781,206,94,150
+npm run where -- add-appearance --scene 1 --character 2 --bbox x,y,w,h
+npm run where -- list
+npm run where -- migrate
+npm run bench -- --sprites 20 --scenes 20 --seed 2 --params bench-results/calibration.json
+```
+
+Images are validated by content, stored as `library/<kind>/<sha256>.<ext>` and deduplicated by
+hash. The library folder (`library.db` + images) is portable: copy it to move it.
+
+</details>
+
+<details>
+<summary>REST API (read-only)</summary>
+
+| Method | Path                           | Notes                                  |
+| ------ | ------------------------------ | -------------------------------------- |
+| GET    | `/api/health`                  |                                        |
+| GET    | `/api/scenes?limit&offset`     | `limit` 1–200 (default 50)             |
+| GET    | `/api/scenes/:id`              | includes known character `appearances` |
+| GET    | `/api/scenes/:id/image`        | PNG/JPEG stream, `ETag` = SHA-256      |
+| GET    | `/api/characters?limit&offset` |                                        |
+| GET    | `/api/characters/:id`          | includes `appearances`                 |
+| GET    | `/api/characters/:id/image`    |                                        |
+
+Errors are returned as `{ error, message, statusCode }`. Configuration lives in `.env` (see `.env.example`).
+
+</details>

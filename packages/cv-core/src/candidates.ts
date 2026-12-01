@@ -1,11 +1,13 @@
 import type { Mat } from '@techstark/opencv-js';
 import { iou } from './geometry';
-import { binOf, histogramOf, ratioLookup } from './histogram';
+import { binOf, histogramOf, ratioLookup, relativeLookup, smooth } from './histogram';
 import { matToRgba } from './image';
 import type { CV } from './opencv';
 import type { Track } from './mats';
 import type { SearchParams } from './defaults';
 import type { Candidate, CharacterModel, DebugStage } from './types';
+
+export type HeatScale = 'absolute' | 'relative';
 
 export interface CandidateStep {
   candidates: Candidate[];
@@ -85,6 +87,7 @@ export function findCandidates(
   sceneRgba: Mat,
   model: CharacterModel,
   params: SearchParams,
+  heat: HeatScale,
   onDebug?: (stage: DebugStage) => void,
 ): CandidateStep {
   const workScale = Math.min(1, params.sceneWorkWidth / sceneRgba.cols);
@@ -103,11 +106,20 @@ export function findCandidates(
   cv.cvtColor(small, rgb, cv.COLOR_RGBA2RGB);
   cv.cvtColor(rgb, lab, cv.COLOR_RGB2Lab);
 
-  const heat = track(new cv.Mat(lab.rows, lab.cols, cv.CV_8UC1));
+  const heatMat = track(new cv.Mat(lab.rows, lab.cols, cv.CV_8UC1));
   const labData = lab.data;
-  const heatData = heat.data;
+  const heatData = heatMat.data;
   const { binsL, binsAB } = model.histogram;
-  const lut = ratioLookup(model.histogram, histogramOf(labData, binsL, binsAB), params.ratioScale);
+  const sceneHistogram = histogramOf(labData, binsL, binsAB);
+  const lut =
+    heat === 'absolute'
+      ? ratioLookup(model.histogram, sceneHistogram, params.ratioScale)
+      : relativeLookup(
+          model.histogram,
+          smooth(sceneHistogram, model.tolerance),
+          params.ratioQuantile,
+          params.ratioGain,
+        );
 
   const bins = { binsL, binsAB };
   for (let p = 0, i = 0; p < heatData.length; p++, i += 3) {
@@ -115,7 +127,7 @@ export function findCandidates(
   }
   const blurred = track(new cv.Mat());
   const k = oddKernel(params.heatmapBlur);
-  cv.GaussianBlur(heat, blurred, new cv.Size(k, k), 0);
+  cv.GaussianBlur(heatMat, blurred, new cv.Size(k, k), 0);
   onDebug?.({ stage: 'heatmap', image: matToRgba(cv, blurred) });
 
   const binary = track(new cv.Mat());

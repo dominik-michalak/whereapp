@@ -48,6 +48,12 @@ export function ResultSummary({ result, model }: { result: SearchResult; model: 
             {Math.round(match.bbox.width)}×{Math.round(match.bbox.height)} px
           </p>
           <Transform match={match} />
+          {result.secondLook && (
+            <p className="notice">
+              Missed at first glance. Found on a second, closer look, so it had to clear a stricter{' '}
+              {pct(result.acceptThreshold)} bar.
+            </p>
+          )}
           {match.partial && (
             <p className="notice">Half out of the picture. Sneaky. Confidence lowered.</p>
           )}
@@ -62,7 +68,9 @@ export function ResultSummary({ result, model }: { result: SearchResult; model: 
             <p>…or they are very good at hiding.</p>
           </div>
           <p>
-            No suspect passed the {pct(DEFAULTS.acceptThreshold)} bar.
+            {result.secondLook
+              ? `First look: nothing passed the ${pct(DEFAULTS.acceptThreshold)} bar. Second, closer look at the faint traces: nothing passed the stricter ${pct(result.acceptThreshold)} bar either.`
+              : `No suspect passed the ${pct(result.acceptThreshold)} bar.`}
             {result.bestRejected &&
               ` The closest one scored ${pct(result.bestRejected.confidence)} (see Under the hood).`}
           </p>

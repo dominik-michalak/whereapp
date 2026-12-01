@@ -100,6 +100,25 @@ export function histogramFromColors(
   return normalize(h);
 }
 
+export function referenceRatio(model: LabHistogram, scene: LabHistogram, quantile: number): number {
+  const bins: Array<{ ratio: number; mass: number }> = [];
+  let total = 0;
+  for (let i = 0; i < model.counts.length; i++) {
+    const m = model.counts[i]!;
+    const s = scene.counts[i]!;
+    if (m === 0 || s === 0) continue;
+    bins.push({ ratio: m / s, mass: m });
+    total += m;
+  }
+  bins.sort((p, q) => q.ratio - p.ratio);
+  let seen = 0;
+  for (const bin of bins) {
+    seen += bin.mass;
+    if (seen >= quantile * total) return bin.ratio;
+  }
+  return 0;
+}
+
 export function ratioLookup(
   model: LabHistogram,
   scene: LabHistogram,
@@ -113,6 +132,16 @@ export function ratioLookup(
     lut[i] = Math.round(255 * Math.min(1, s > 0 ? (ratioScale * m) / s : 1));
   }
   return lut;
+}
+
+export function relativeLookup(
+  model: LabHistogram,
+  scene: LabHistogram,
+  quantile: number,
+  gain: number,
+): Uint8Array {
+  const reference = referenceRatio(model, scene, quantile);
+  return ratioLookup(model, scene, reference > 0 ? gain / reference : 0);
 }
 
 export function bhattacharyya(p: LabHistogram, q: LabHistogram): number {

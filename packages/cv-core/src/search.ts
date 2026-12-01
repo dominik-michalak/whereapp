@@ -1,5 +1,5 @@
 import type { Mat } from '@techstark/opencv-js';
-import { findCandidates, type CandidateStep } from './candidates';
+import { findCandidates, type CandidateStep, type HeatScale } from './candidates';
 import { colorScores } from './colorMatch';
 import { binOf } from './histogram';
 import { resolveParams, type SearchParams } from './defaults';
@@ -106,6 +106,7 @@ function regionColorMask(
 }
 
 const MIN_TIGHT_SHARE = 0.25;
+const MAX_BOX_ELONGATION = 1.5;
 
 function tightenToColors(colors: ColorMask, box: Rect): Rect | null {
   const x0 = Math.max(0, Math.floor(box.x));
@@ -142,11 +143,20 @@ function shapeForRegion(
 ): { shape: number; bbox: Rect | null; transform: Match['transform'] } {
   return withMats((track) => {
     const size = model.size!;
-    const scaleEstimate = Math.sqrt(candidate.area / (size.area * Math.max(0.1, step.heatShare)));
+    const elongation = (w: number, h: number) => Math.max(w, h) / Math.max(1, Math.min(w, h));
+    const plausibleBox =
+      elongation(candidate.bbox.width, candidate.bbox.height) <=
+      MAX_BOX_ELONGATION * elongation(size.width, size.height);
+    const scaleEstimates = [
+      Math.sqrt(candidate.area / (size.area * Math.max(0.1, step.heatShare))),
+      ...(plausibleBox
+        ? [Math.sqrt((candidate.bbox.width * candidate.bbox.height) / (size.width * size.height))]
+        : []),
+    ];
     const canvasSide = variants[0]!.gray.cols;
     const maxSide =
       canvasSide *
-      Math.min(params.scales.max, scaleEstimate * params.scaleRefineFactor) *
+      Math.min(params.scales.max, Math.max(...scaleEstimates) * params.scaleRefineFactor) *
       region.scale;
     const margin = Math.ceil(maxSide / 2);
     const { rect } = region;
@@ -172,7 +182,7 @@ function shapeForRegion(
       edges = padded;
     }
     const colors = regionColorMask(region, step, model, pad);
-    const hit = verifyShape(cv, edges, colors, variants, scaleEstimate, region.scale, params);
+    const hit = verifyShape(cv, edges, colors, variants, scaleEstimates, region.scale, params);
     if (!hit) return { shape: 0, bbox: null, transform: null };
     const center: [number, number] = [
       rect.x + (hit.cx - pad.left) / region.scale,
@@ -332,7 +342,7 @@ export function searchScene(
   let t = performance.now();
   const lap = (name: string) => {
     const now = performance.now();
-    timingsMs[name] = Math.round(now - t);
+    timingsMs[name] = (timingsMs[name] ?? 0) + Math.round(now - t);
     t = now;
   };
 
@@ -349,14 +359,26 @@ export function searchScene(
     });
     lap('prepare');
 
-    onProgress?.({ stage: 'candidates', fraction: 0.05 });
-    const step = findCandidates(cv, track, sceneMat, model, params, onDebug);
-    lap('candidates');
+    const pass = (heat: HeatScale, passParams: SearchParams) => {
+      onProgress?.({ stage: 'candidates', fraction: 0.05 });
+      const step = findCandidates(cv, track, sceneMat, model, passParams, heat, onDebug);
+      lap('candidates');
+      onProgress?.({ stage: 'verify', fraction: 0.3 });
+      const verified = verifyAll(cv, track, sceneMat, model, step, passParams, onProgress);
+      onDebug?.({ stage: 'verification', verified });
+      lap('verify');
+      return { step, verified };
+    };
 
-    onProgress?.({ stage: 'verify', fraction: 0.3 });
-    const verified = verifyAll(cv, track, sceneMat, model, step, params, onProgress);
-    onDebug?.({ stage: 'verification', verified });
-    lap('verify');
+    let { step, verified } = pass('absolute', params);
+    let acceptThreshold = params.acceptThreshold;
+    const weakSignal = step.threshold <= params.otsuFloor;
+    const secondLook =
+      model.source === 'reference' && weakSignal && !verified.some((v) => v.accepted);
+    if (secondLook) {
+      acceptThreshold = Math.max(params.acceptThreshold, params.fallbackAcceptThreshold);
+      ({ step, verified } = pass('relative', { ...params, acceptThreshold }));
+    }
 
     const accepted = suppress(
       verified.filter((v) => v.accepted),
@@ -377,6 +399,8 @@ export function searchScene(
       match: best ? toMatch(best) : null,
       others: rest.map(toMatch),
       bestRejected,
+      acceptThreshold,
+      secondLook,
       tooSmall,
       grayscale: model.grayscale,
       timingsMs,

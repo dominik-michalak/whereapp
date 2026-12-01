@@ -216,34 +216,49 @@ export function verifyShape(
   regionEdges: Mat,
   colors: ColorMask,
   variants: TemplateVariant[],
-  scaleEstimate: number,
+  scaleEstimates: number[],
   regionScale: number,
   params: SearchParams,
 ): ShapeHit | null {
   const { min, max } = params.scales;
-  const s0 = Math.min(max, Math.max(min, scaleEstimate));
+  const centers: number[] = [];
+  for (const estimate of scaleEstimates) {
+    const s = Math.min(max, Math.max(min, estimate));
+    if (centers.every((c) => Math.max(c, s) / Math.min(c, s) > params.scaleHypothesisGap)) {
+      centers.push(s);
+    }
+  }
+  const scales = [
+    ...new Set(
+      centers.flatMap((s0) =>
+        scaleSteps(s0, params.scaleRefineFactor, params.scaleRefineSteps, min, max),
+      ),
+    ),
+  ];
+  const combined = (variant: TemplateVariant, pxScale: number) => {
+    const hit = matchOne(cv, regionEdges, variant, pxScale, params);
+    if (!hit || hit.score <= 0) return null;
+    const fit = silhouetteFit(cv, colors, variant, pxScale, hit.cx, hit.cy);
+    return { ...hit, score: Math.sqrt(hit.score * fit) };
+  };
   const coarse = variants
-    .map((variant) => ({
-      variant,
-      hit: matchOne(cv, regionEdges, variant, s0 * regionScale, params),
-    }))
-    .filter(
-      (v): v is { variant: TemplateVariant; hit: NonNullable<typeof v.hit> } => v.hit !== null,
-    )
-    .sort((a, b) => b.hit.score - a.hit.score)
+    .map((variant) => {
+      let score = 0;
+      for (const s0 of centers)
+        score = Math.max(score, combined(variant, s0 * regionScale)?.score ?? 0);
+      return { variant, score };
+    })
+    .filter((v) => v.score > 0)
+    .sort((a, b) => b.score - a.score)
     .slice(0, params.shapeRefineVariants);
 
   let best: ShapeHit | null = null;
   for (const { variant } of coarse) {
-    for (const s of scaleSteps(s0, params.scaleRefineFactor, params.scaleRefineSteps, min, max)) {
-      const pxScale = s * regionScale;
-      const hit = matchOne(cv, regionEdges, variant, pxScale, params);
-      if (!hit || hit.score <= 0) continue;
-      const fit = silhouetteFit(cv, colors, variant, pxScale, hit.cx, hit.cy);
-      const score = Math.sqrt(hit.score * fit);
-      if (!best || score > best.score) {
+    for (const s of scales) {
+      const hit = combined(variant, s * regionScale);
+      if (hit && (!best || hit.score > best.score)) {
         best = {
-          score,
+          score: hit.score,
           cx: hit.cx,
           cy: hit.cy,
           transform: { scale: s, rotationDeg: variant.rotationDeg, flipped: variant.flipped },

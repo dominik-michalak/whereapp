@@ -106,6 +106,8 @@ export interface SearchResult {
   match: Match | null;
   others: Match[];
   bestRejected: VerifiedCandidate | null;
+  acceptThreshold: number;
+  secondLook: boolean;
   tooSmall: boolean;
   grayscale: boolean;
   timingsMs: Record<string, number>;
