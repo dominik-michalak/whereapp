@@ -8,6 +8,7 @@
 | ----------------------------- | -------------------------- | -------------------------------- | ------------------------------------------------- | ------------------------ |
 | **IoU 0.88**                  | **67 % top-1**, IoU 0.53   | **8 %** (was 58 % before tuning) | **1–3 s** typical, exceptions 4–6 s and more (§9) | **0** after 100 searches |
 
+📄 **Test documentation:** [Testing Document](docs/TestingDocumentWhere.pdf) · [Re-Testing Report](docs/Re-Testing%20Where.pdf)
 ---
 
 ## Contents
